@@ -90,6 +90,28 @@ class InsiderTransaction(Base):
         return None
 
 
+class ShortVolume(Base):
+    """One symbol-day of FINRA Reg SHO consolidated short sale volume."""
+
+    __tablename__ = "short_volume"
+    __table_args__ = (UniqueConstraint("symbol", "trade_date"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    raw_event_id: Mapped[int] = mapped_column(ForeignKey("raw_events.id"), index=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    short_volume: Mapped[float] = mapped_column(Float)
+    short_exempt_volume: Mapped[float] = mapped_column(Float)
+    total_volume: Mapped[float] = mapped_column(Float)
+    markets: Mapped[str | None] = mapped_column(String(32))
+
+    @property
+    def short_ratio(self) -> float | None:
+        if self.total_volume:
+            return self.short_volume / self.total_volume
+        return None
+
+
 class Signal(Base):
     """A scored, dated observation about a company, with provenance."""
 
