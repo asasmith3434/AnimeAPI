@@ -13,8 +13,8 @@ from datetime import date, timedelta
 import click
 
 from . import db, entities
-from .ingest import form4
-from .signals import insider_cluster
+from .ingest import form4, regsho
+from .signals import insider_cluster, short_pressure
 
 
 @click.group()
@@ -73,6 +73,67 @@ def detect_clusters_cmd(window, min_buyers, min_value):
     )
     new = insider_cluster.store_signals(clusters)
     click.echo(f"Found {len(clusters)} cluster buys ({new} new signals stored).")
+
+
+@cli.command("ingest-regsho")
+@click.option("--days-back", default=45, show_default=True,
+              help="Ingest FINRA daily short volume for the last N calendar days.")
+def ingest_regsho_cmd(days_back):
+    db.init_db()
+    import requests
+
+    http = requests.Session()
+    today = date.today()
+    total_rows = 0
+    for i in range(days_back - 1, -1, -1):
+        day = today - timedelta(days=i)
+        if day.weekday() >= 5:
+            continue
+        stats = regsho.ingest_day(day, session_http=http)
+        total_rows += stats["rows"]
+        if stats["rows"] or stats["skipped_existing"]:
+            state = "cached" if stats["skipped_existing"] else f"{stats['rows']} rows"
+            click.echo(f"{day}: {state}")
+    click.echo(f"Done ({total_rows} new rows).")
+
+
+@cli.command("short-report")
+@click.argument("symbols", nargs=-1, required=True)
+def short_report_cmd(symbols):
+    """Short-pressure readout for one or more tickers."""
+    for symbol in symbols:
+        p = short_pressure.compute_pressure(symbol.upper())
+        if p is None:
+            click.echo(f"{symbol.upper()}: insufficient data (thin trading or short history)")
+            continue
+        direction = "HEAVY" if p.zscore >= 2 else "LIGHT" if p.zscore <= -2 else "normal"
+        click.echo(
+            f"\n{p.symbol}  (as of {p.as_of})\n"
+            f"  latest short-volume ratio:   {p.latest_ratio:.1%}\n"
+            f"  5-day avg ratio:             {p.recent_avg_ratio:.1%}\n"
+            f"  baseline ({p.n_baseline_days}d mean +/- std): {p.baseline_mean:.1%} +/- {p.baseline_std:.1%}\n"
+            f"  z-score:                     {p.zscore:+.2f}  [{direction}]"
+        )
+
+
+@cli.command("detect-short-pressure")
+@click.option("--min-z", default=2.5, show_default=True)
+def detect_short_pressure_cmd(min_z):
+    """Scan all symbols for abnormal short pressure and store signals."""
+    anomalies = short_pressure.detect_anomalies(min_abs_z=min_z)
+    from sqlalchemy import select
+
+    with db.get_session() as session:
+        cik_by_ticker = {
+            ticker: cik
+            for cik, ticker in session.execute(
+                select(db.Company.cik, db.Company.ticker).where(db.Company.ticker.is_not(None))
+            )
+        }
+    stored = short_pressure.store_signals(anomalies, cik_by_ticker)
+    click.echo(f"{len(anomalies)} anomalies (|z| >= {min_z}), {stored} new signals stored.")
+    for p in anomalies[:15]:
+        click.echo(f"  {p.symbol:<6} z={p.zscore:+.2f}  recent {p.recent_avg_ratio:.1%} vs baseline {p.baseline_mean:.1%}")
 
 
 @cli.command("report")
